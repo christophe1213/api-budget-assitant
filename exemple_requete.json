@@ -1,0 +1,32 @@
+{
+  "question": "Comment puis-je économiser ce mois-ci ?",
+  "format": "texte",
+  "historique": [],
+  "contexte": {
+    "date_du_jour": "2026-12-02",
+    "devise": "Ar",
+    "portefeuille_selectionne": "Tous",
+    "periode_analysee": "décembre 2026",
+    "portefeuilles": [
+      {"nom": "Caisse", "type": "espece", "solde": 25000},
+      {"nom": "Banque", "type": "numerique", "solde": 480000}
+    ],
+    "budgets": [
+      {"portefeuille": "Caisse", "categorie": "Transport", "periode": "mensuelle", "montant_defini": 50000, "montant_consomme": 62500},
+      {"portefeuille": "Caisse", "categorie": "Alimentation", "periode": "mensuelle", "montant_defini": 200000, "montant_consomme": 120000},
+      {"portefeuille": "Banque", "categorie": "Loisirs", "periode": "mensuelle", "montant_defini": 60000, "montant_consomme": 58000}
+    ],
+    "depenses_par_categorie": [
+      {"mois": "2026-10", "categorie": "Transport", "montant": 41000},
+      {"mois": "2026-11", "categorie": "Transport", "montant": 55000},
+      {"mois": "2026-12", "categorie": "Transport", "montant": 62500},
+      {"mois": "2026-11", "categorie": "Alimentation", "montant": 190000},
+      {"mois": "2026-12", "categorie": "Alimentation", "montant": 120000}
+    ],
+    "transactions_recentes": [
+      {"date": "2026-12-01", "type": "depense", "montant": 8000, "categorie": "Transport", "portefeuille": "Caisse", "libelle": "Taxi-be + moto"},
+      {"date": "2026-11-30", "type": "transfert", "montant": 14000, "categorie": "Transport", "portefeuille": "Caisse", "libelle": "Retrait banque"}
+    ],
+    "frais_transfert_total": 3500
+  }
+}
