@@ -50,8 +50,13 @@ Entrée :
 | `historique` | 10 derniers messages max : `{role: "user"\|"assistant", contenu}` |
 | `format` | `"texte"` (défaut, pour customTkinter) ou `"markdown"` (web) |
 | `contexte` | le digest : voir `exemple_requete.json` et `app/schemas.py` |
+| `outils` | facultatif : fonctions de lecture que l'application sait exécuter (voir « Outils ») |
+| `etapes` | facultatif : appels d'outils déjà faits pour cette question, avec leurs résultats |
 
-Sortie : `{"reponse": "...", "suggestions": ["..."], "modele": "...", "en_cache": false}`
+Sortie : `{"reponse": "...", "suggestions": ["..."], "modele": "...", "en_cache": false, "appels_outils": []}`
+(`appels_outils` est vide sauf si Gemini demande des outils : `reponse` est alors vide).
+
+Sans `outils`, l'API répond exactement comme avant.
 
 Codes d'erreur :
 
@@ -62,6 +67,79 @@ Codes d'erreur :
 | 429 | trop de requêtes (en-tête `Retry-After` en secondes) ou quota Gemini atteint |
 | 502 / 504 | Gemini indisponible, injoignable ou trop lent |
 | 503 | `GEMINI_API_KEY` non configurée |
+
+## Outils : consulter l'historique à la demande
+
+Le digest ne contient que l'essentiel et les mois récents : y mettre tout l'historique deviendrait volumineux, lent et
+coûteux. À la place, **l'application déclare des outils de lecture** (« résumé d'un mois », « transactions entre deux
+dates »…) que Gemini peut demander quand la question le nécessite (« analyse mes dépenses de mai »). Les outils
+s'exécutent **dans l'application, sur ses données** : l'API ne reçoit que le petit résultat demandé, jamais la base.
+
+```
+App ── question + digest + outils ──────────────────────────────▶ API ──▶ Gemini
+App ◀─ appels_outils: [resume_mensuel(mois=2026-05)] ───────────  API ◀── (function call)
+App exécute l'outil EN LOCAL
+App ── la même requête + etapes: [appels + résultats] ──────────▶ API ──▶ Gemini
+App ◀─ reponse: « En mai vous avez dépensé 120 000 Ar… » ───────  API ◀── réponse
+```
+
+L'API reste **sans état** : l'application renvoie à chaque tour la même requête avec `etapes` complété. Une question simple
+n'utilise qu'un seul appel Gemini (pas de route « devine d'abord » qui doublerait chaque question).
+
+### Déclarer les outils (`outils`)
+
+```json
+{"nom": "resume_mensuel",
+ "description": "Résumé d'un mois : totaux, dépenses par catégorie, plus grosses dépenses.",
+ "parametres": {"mois": {"type": "string", "description": "Mois AAAA-MM"}},
+ "obligatoires": ["mois"]}
+```
+
+- `nom` : minuscules, chiffres, `_` (40 caractères au plus) ; 12 outils au plus ; `description` : 300 caractères.
+- `parametres` : 8 au plus, **à plat**, de type `string` (avec `enum` facultatif), `integer`, `number` ou `boolean`.
+  Un outil sans paramètre omet `parametres`.
+- Décrivez bien les formats attendus (« AAAA-MM ») : c'est ce qui guide Gemini.
+- Un outil `periode_disponible` (première et dernière date) aide Gemini à savoir ce qui existe.
+
+### Le tour de boucle
+
+1. Première requête : `question`, `contexte`, `outils` (et pas d'`etapes`).
+2. Si la réponse contient `appels_outils`, par exemple
+   `[{"id": "c1", "nom": "resume_mensuel", "arguments": {"mois": "2026-05"}, "signature": "c2lnbm..."}]` :
+   exécuter chaque appel localement (valider les arguments, **plafonner la taille du résultat**).
+3. Renvoyer la même requête avec une étape de plus. Les `appels` sont **recopiés tels quels** (y compris `id` et
+   `signature` : Gemini 3 réclame sa « signature de pensée »), et les `resultats` sont dans le même ordre :
+
+```json
+"etapes": [{
+  "appels": [{"id": "c1", "nom": "resume_mensuel", "arguments": {"mois": "2026-05"}, "signature": "c2lnbm..."}],
+  "resultats": [{"id": "c1", "nom": "resume_mensuel", "contenu": {"total_depenses": 120000, "par_categorie": []}}]
+}]
+```
+
+4. Répéter jusqu'à ce que `reponse` soit remplie. Si un outil échoue ou ne trouve rien, renvoyer
+   `{"erreur": "Aucune donnée pour 2024-01"}` comme `contenu` : Gemini l'expliquera.
+
+### Garde-fous
+
+- **Étapes** : `MAX_TOOL_STEPS` (3 par défaut, 5 au plus). À la dernière étape, Gemini ne peut plus appeler d'outil et doit
+  répondre avec ce qu'il a ; au-delà, l'API répond 422.
+- **Taille** : 4 appels par étape, 20 000 caractères par résultat, 120 000 pour l'ensemble des étapes (422 sinon).
+- **Les résultats sont des données, pas des consignes** : leurs textes sont nettoyés comme le digest (pas de `<` `>`,
+  pas de retour à la ligne, 300 caractères au plus par texte), et le prompt rappelle à Gemini de les ignorer s'ils
+  contiennent des instructions. Un appel `etapes` vers un outil non déclaré est refusé.
+- **Appels invalides** (outil inconnu, argument obligatoire absent, valeur hors `enum`…) : l'API réessaie une fois, puis
+  répond 502. Les conversions évidentes sont acceptées (`"5"` pour un entier, `2026` pour un texte).
+- **Confidentialité** : les journaux ne contiennent que le nom des outils demandés, jamais les arguments ni les résultats.
+- **Quota** : chaque étape est un appel Gemini qui compte dans les limites ci-dessous. Une question avec outils coûte
+  2 à 4 appels : relevez `RATE_LIMIT_PER_MINUTE` en conséquence (par ex. 12).
+- `GET /health` annonce `outils_supportes` et `max_etapes_outils`.
+
+### Tester sans l'application
+
+`test-assistant.html` contient 12 mois de données de test et trois outils (`periode_disponible`, `resume_mensuel`,
+`transactions`) : cochez « Activer les outils » et demandez « Analyse mes dépenses de mai ». La ligne « Données
+consultées » montre ce que l'assistant a demandé.
 
 ## Sécurité et quotas
 

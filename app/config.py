@@ -81,6 +81,7 @@ class Settings:
     limite_par_jour: int = 100      # par appareil (fenêtre glissante de 24 h)
     limite_globale_par_minute: int = 10  # tous appareils confondus
     cache_ttl: int = 300            # secondes ; 0 = cache désactivé
+    max_etapes_outils: int = 3      # tours d'outils par question ; à la dernière étape Gemini doit répondre
     cors_origins: tuple = ()
 
     def __post_init__(self):
@@ -105,5 +106,6 @@ def get_settings() -> Settings:
         limite_par_jour=_entier("RATE_LIMIT_PER_DAY", 100),
         limite_globale_par_minute=_entier("RATE_LIMIT_GLOBAL_PER_MINUTE", 10),
         cache_ttl=_entier("CACHE_TTL_SECONDS", 300),
+        max_etapes_outils=min(max(_entier("MAX_TOOL_STEPS", 3), 1), 5),
         cors_origins="*",
     )

@@ -56,7 +56,6 @@ def get_gemini(request: Request, settings: Settings = Depends(get_settings)) -> 
 
 
 def _cle_cache(modele: str, requete: ChatRequest) -> str:
-    print(modele, requete)
     empreinte = json.dumps(
         {
             "m": modele,
@@ -64,6 +63,8 @@ def _cle_cache(modele: str, requete: ChatRequest) -> str:
             "h": [m.model_dump() for m in requete.historique],
             "c": requete.contexte.model_dump(mode="json"),
             "f": requete.format,
+            "o": [o.model_dump(mode="json") for o in requete.outils],
+            "e": [e.model_dump(mode="json") for e in requete.etapes],
         },
         sort_keys=True,
         ensure_ascii=False,
@@ -79,6 +80,8 @@ async def health(settings: Settings = Depends(get_settings)):
         "gemini_configure": bool(settings.gemini_api_key),
         "jetons_configures": bool(settings.api_tokens),
         "cors_actif": bool(settings.cors_origins),
+        "outils_supportes": True,  # l'application peut déclarer des outils (voir README, « Outils »)
+        "max_etapes_outils": settings.max_etapes_outils,
     }
 
 
@@ -90,9 +93,10 @@ async def chat(
     settings: Settings = Depends(get_settings),
     gemini: GeminiClient = Depends(get_gemini),
 ):
-    print("a")
     if not settings.gemini_api_key:
         raise HTTPException(503, "Assistant non configuré côté serveur.")
+    if len(requete.etapes) > settings.max_etapes_outils:
+        raise HTTPException(422, f"Trop d'étapes d'outils (maximum {settings.max_etapes_outils}).")
 
     # 1. Cache : une question identique sur le même digest ne consomme pas de quota.
     cle = _cle_cache(settings.gemini_model, requete)
@@ -117,11 +121,19 @@ async def chat(
         )
 
     # 3. Appel à Gemini.
-    systeme = construire_instruction_systeme(requete.contexte, requete.format)
+    # Chaque étape d'une boucle d'outils est un appel Gemini à part entière : elle consomme du quota (limites ci-dessus).
+    systeme = construire_instruction_systeme(requete.contexte, requete.format, avec_outils=bool(requete.outils))
     debut = time.perf_counter()
-    print("b")
+    appels_outils: list = []
     try:
-        reponse, suggestions = await gemini.generer(systeme, requete.historique, requete.question)
+        if requete.outils:
+            derniere_etape = len(requete.etapes) >= settings.max_etapes_outils  # plus d'outil : il doit répondre
+            sortie = await gemini.generer_avec_outils(
+                systeme, requete.historique, requete.question, requete.outils, requete.etapes, derniere_etape
+            )
+            reponse, suggestions, appels_outils = sortie.reponse, sortie.suggestions, sortie.appels
+        else:
+            reponse, suggestions = await gemini.generer(systeme, requete.historique, requete.question)
     except GeminiQuotaError as exc:
         logger.warning("chat appareil=%s quota Gemini atteint", appareil)
         raise HTTPException(
@@ -131,12 +143,19 @@ async def chat(
         )
     except GeminiError as exc:
         logger.warning("chat appareil=%s erreur=%s", appareil, exc.message)
-        print("c")
-        print(exc.status_code, exc.message)
         raise HTTPException(exc.status_code, exc.message)
 
-    # On ne journalise ni la question ni le digest (données financières).
-    logger.info("chat appareil=%s cache=non duree=%.2fs", appareil, time.perf_counter() - debut)
-    resultat = {"reponse": reponse, "suggestions": suggestions, "modele": settings.gemini_model}
+    # On ne journalise ni la question, ni le digest, ni les arguments ou résultats d'outils (données financières) :
+    # seulement le nom des outils demandés.
+    logger.info(
+        "chat appareil=%s cache=non duree=%.2fs etape=%d outils=%s",
+        appareil, time.perf_counter() - debut, len(requete.etapes), ",".join(a.nom for a in appels_outils) or "-",
+    )
+    resultat = {
+        "reponse": reponse,
+        "suggestions": suggestions,
+        "modele": settings.gemini_model,
+        "appels_outils": [a.model_dump(mode="json") for a in appels_outils],
+    }
     request.app.state.cache.set(cle, resultat)
     return ChatResponse(**resultat, en_cache=False)

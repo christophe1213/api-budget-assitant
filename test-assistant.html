@@ -51,6 +51,8 @@
   .bulle.user { align-self: flex-end; background: var(--vert); color: var(--vert-texte); }
   .bulle.assistant { align-self: flex-start; background: var(--vert-clair); }
   .bulle.attente { opacity: .6; font-style: italic; }
+  .bulle.outils { align-self: flex-start; max-width: 100%; background: transparent; color: var(--discret);
+                  border: 1px dashed var(--bordure); font-size: 12.5px; padding: 5px 10px; }
   .bulle.erreur { align-self: stretch; max-width: 100%; background: var(--erreur-fond); color: var(--erreur); }
   .puces { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0 0; }
   .puces button { font-size: 13px; padding: 5px 10px; border-radius: 999px; background: var(--vert-clair);
@@ -74,6 +76,12 @@
       <div>
         <label for="jeton">Jeton d’accès (API_TOKENS)</label>
         <input id="jeton" type="password" placeholder="le jeton long de l’appareil" autocomplete="off">
+      </div>
+      <div class="large">
+        <label style="display:flex; gap:8px; align-items:center; color:var(--texte)">
+          <input type="checkbox" id="outils" checked style="width:auto">
+          Activer les outils : l’assistant peut consulter l’historique complet (données de test ci-dessous)
+        </label>
       </div>
       <div>
         <label for="format">Format de réponse</label>
@@ -161,12 +169,78 @@ const DIGEST = {
 };
 
 const QUESTIONS_RAPIDES = [
+  "Analyse mes dépenses de mai",
+  "Compare mes dépenses de mars et de mai",
+  "Quelles sont mes plus grosses dépenses de janvier à avril ?",
   "Comment puis-je économiser ce mois-ci ?",
   "Quels budgets sont dépassés ?",
   "Mes dépenses de transport augmentent-elles ?",
   "Mes frais de transfert sont-ils trop élevés ?",
   "Quel est le solde de mes portefeuilles ?"
 ];
+
+// ---- Outils : ce que l’application sait faire EN LOCAL, sur sa base (ici, des données de test sur 12 mois) ----
+// Le digest ci-dessus ne contient que les 3 derniers mois ; l’assistant va chercher le reste avec ces outils.
+const CATEGORIES = ["Transport", "Alimentation", "Loisirs"];
+const HISTORIQUE = (() => {
+  const lignes = [];
+  for (let m = 1; m <= 12; m++) {
+    const mois = "2026-" + String(m).padStart(2, "0");
+    CATEGORIES.forEach((cat, i) => {
+      const base = [45000, 150000, 40000][i] + ((m * 7919 + i * 104729) % 25000);
+      lignes.push({ date: mois + "-05", type: "depense", montant: Math.round(base * 0.6), categorie: cat, libelle: cat + " début de mois" });
+      lignes.push({ date: mois + "-20", type: "depense", montant: Math.round(base * 0.4), categorie: cat, libelle: cat + " fin de mois" });
+    });
+    lignes.push({ date: mois + "-01", type: "versement", montant: 500000, categorie: "Salaire", libelle: "Salaire " + mois });
+  }
+  return lignes;
+})();
+
+const OUTILS = [
+  { nom: "periode_disponible", description: "Première et dernière date des données, et nombre de transactions. À consulter avant d’affirmer qu’une période existe." },
+  { nom: "resume_mensuel", description: "Résumé d’un mois : total des dépenses et des versements, dépenses par catégorie, plus grosses dépenses.",
+    parametres: { mois: { type: "string", description: "Mois au format AAAA-MM, ex. 2026-05" } }, obligatoires: ["mois"] },
+  { nom: "transactions", description: "Liste des transactions d’une période (50 au plus), avec le total. Pour le détail d’une période ou d’une catégorie.",
+    parametres: { debut: { type: "string", description: "Date de début AAAA-MM-JJ" }, fin: { type: "string", description: "Date de fin AAAA-MM-JJ (incluse)" },
+                  categorie: { type: "string", description: "Filtrer sur une catégorie (facultatif)" },
+                  limite: { type: "integer", description: "Nombre maximal de lignes, 50 par défaut" } },
+    obligatoires: ["debut", "fin"] }
+];
+
+function executerOutil(nom, args) {
+  args = args || {};
+  try {
+    if (nom === "periode_disponible") {
+      const dates = HISTORIQUE.map(t => t.date).sort();
+      return { premiere_date: dates[0], derniere_date: dates[dates.length - 1], nombre_transactions: HISTORIQUE.length };
+    }
+    if (nom === "resume_mensuel") {
+      const lignes = HISTORIQUE.filter(t => t.date.startsWith(args.mois));
+      if (!lignes.length) return { erreur: "Aucune donnée pour le mois " + args.mois };
+      const depenses = lignes.filter(t => t.type === "depense");
+      const parCategorie = {};
+      depenses.forEach(t => { parCategorie[t.categorie] = (parCategorie[t.categorie] || 0) + t.montant; });
+      return {
+        mois: args.mois,
+        total_depenses: depenses.reduce((a, t) => a + t.montant, 0),
+        total_versements: lignes.filter(t => t.type === "versement").reduce((a, t) => a + t.montant, 0),
+        par_categorie: Object.entries(parCategorie).map(([categorie, montant]) => ({ categorie, montant })),
+        plus_grosses_depenses: [...depenses].sort((a, b) => b.montant - a.montant).slice(0, 3)
+                                .map(t => ({ date: t.date, montant: t.montant, categorie: t.categorie }))
+      };
+    }
+    if (nom === "transactions") {
+      const limite = Math.min(args.limite || 50, 50);
+      const lignes = HISTORIQUE.filter(t => t.date >= args.debut && t.date <= args.fin &&
+                                            (!args.categorie || t.categorie.toLowerCase() === String(args.categorie).toLowerCase()));
+      return { nombre: lignes.length, total: lignes.reduce((a, t) => a + t.montant, 0), tronque: lignes.length > limite,
+               lignes: lignes.slice(0, limite) };
+    }
+    return { erreur: "Outil inconnu : " + nom };
+  } catch (e) {
+    return { erreur: "L’outil a échoué : " + e.message };
+  }
+}
 
 // ---- État et utilitaires ----
 const $ = (id) => document.getElementById(id);
@@ -286,25 +360,34 @@ async function envoyer(question) {
   const debut = performance.now();
 
   try {
-    const r = await fetch(baseUrl() + "/chat", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "Authorization": "Bearer " + jeton },
-      body: JSON.stringify({
-        question,
-        format: $("format").value,
-        historique: historique.slice(-10),
-        contexte
-      }),
-      signal: controleur.signal
-    });
-    const donnees = await r.json().catch(() => null);
-    if (!r.ok) {
-      throw new ErreurApi(r.status, lireDetail(donnees, "Erreur " + r.status), r.headers.get("Retry-After"));
+    // Boucle : l’API répond soit par une réponse, soit par des appels d’outils à exécuter ICI puis à lui renvoyer.
+    const etapes = [];
+    const consultes = [];
+    let donnees = null;
+    for (let tour = 0; tour <= 5; tour++) {
+      const corps = { question, format: $("format").value, historique: historique.slice(-10), contexte };
+      if ($("outils").checked) { corps.outils = OUTILS; corps.etapes = etapes; }
+      const r = await fetch(baseUrl() + "/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "Authorization": "Bearer " + jeton },
+        body: JSON.stringify(corps),
+        signal: controleur.signal
+      });
+      donnees = await r.json().catch(() => null);
+      if (!r.ok) {
+        throw new ErreurApi(r.status, lireDetail(donnees, "Erreur " + r.status), r.headers.get("Retry-After"));
+      }
+      if (!donnees.appels_outils || !donnees.appels_outils.length) break;
+      const resultats = donnees.appels_outils.map(a => ({ id: a.id, nom: a.nom, contenu: executerOutil(a.nom, a.arguments) }));
+      donnees.appels_outils.forEach(a => consultes.push(a.nom + "(" + Object.entries(a.arguments || {}).map(([k, v]) => k + "=" + v).join(", ") + ")"));
+      etapes.push({ appels: donnees.appels_outils, resultats });
     }
+    if (!donnees || !donnees.reponse) throw new Error("L’assistant n’a pas fourni de réponse après les étapes d’outils.");
     const duree = ((performance.now() - debut) / 1000).toFixed(1);
     attente.remove();
+    if (consultes.length) bulle("outils", "Données consultées : " + consultes.join(" · "));
     bulle("assistant", donnees.reponse,
-      `${donnees.modele} · ${donnees.en_cache ? "depuis le cache" : "réponse Gemini"} · ${duree} s`);
+      `${donnees.modele} · ${donnees.en_cache ? "depuis le cache" : "réponse Gemini"} · ${etapes.length} étape(s) d’outils · ${duree} s`);
     historique.push({ role: "user", contenu: question.slice(0, 2000) });
     historique.push({ role: "assistant", contenu: donnees.reponse.slice(0, 2000) });
     historique = historique.slice(-10);
